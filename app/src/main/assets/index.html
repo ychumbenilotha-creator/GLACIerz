@@ -388,9 +388,21 @@ function toggleMute() {
   if (muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
 }
 
+window.onNativeSpeak = function(isSpeaking) {
+  speaking = !!isSpeaking;
+  speakEnergy = isSpeaking ? 0.92 : 0;
+};
+
 function speak(text) {
   document.getElementById('aiSpeech').textContent = text.slice(0, 110);
-  if (muted || !('speechSynthesis' in window)) return;
+  if (muted) return;
+  if (window.AndroidBridge && window.AndroidBridge.speakNative) {
+    speaking = true;
+    speakEnergy = 0.9;
+    window.AndroidBridge.speakNative(text.slice(0, 350));
+    return;
+  }
+  if (!('speechSynthesis' in window)) return;
   window.speechSynthesis.cancel();
   pickNaturalVoice();
   const u = new SpeechSynthesisUtterance(text.slice(0, 260));
@@ -422,12 +434,69 @@ function openPanel(name) {
   else if (name === 'chat') { speak("Yes, Admin."); }
 }
 
-// --- CONTINUOUS LIVE VOICE ---
+// --- CONTINUOUS LIVE VOICE (NATIVE ANDROID + BROWSER FALLBACK) ---
 let recog = null, liveVoiceOn = false;
+
+function handleSpokenCommand(rawCmd) {
+  let cmd = String(rawCmd || '').toLowerCase().trim();
+  if (!cmd) return;
+  document.getElementById('aiSpeech').textContent = 'Heard: "' + cmd + '"';
+  cmd = cmd.replace(/^(hey\s+)?(glacierz|glacier|glaciers|glazier)\s*/i, '').trim();
+  if (!cmd) { speak("Yes, Admin."); return; }
+
+  if (tryDeviceAction(cmd)) return;
+  if (cmd.includes('hardware') || cmd.includes('camera') || cmd.includes('bench')) openPanel('hardware');
+  else if (cmd.includes('external') || cmd.includes('middle') || cmd.includes('bluetooth')) openPanel('external');
+  else if (cmd.includes('kia') || cmd.includes('sonet') || cmd.includes('car')) openPanel('car');
+  else if (cmd.includes('phone') || cmd.includes('security')) openPanel('phone');
+  else if (cmd.includes('samsung') || cmd.includes('software') || cmd.includes('workbench')) openPanel('samsung');
+  else if (cmd.includes('chat')) openPanel('chat');
+  else {
+    document.getElementById('chatPrompt').value = cmd;
+    openPanel('chat');
+    sendAI('chatPrompt', 'chatOut', 'Assistant');
+  }
+}
+
+window.onNativeVoiceResult = function(text) {
+  handleSpokenCommand(text);
+};
+
+window.onNativeVoiceState = function(state) {
+  if (state === 'listening') {
+    listening = true;
+    document.getElementById('aiSpeech').textContent = 'Listening, Admin...';
+  } else if (state === 'stopped') {
+    listening = false;
+    liveVoiceOn = false;
+    document.getElementById('micBtn').textContent = '🎙 Live Voice';
+    document.getElementById('micBtn').classList.remove('live-on');
+  } else if (state && state.startsWith('error:')) {
+    document.getElementById('aiSpeech').textContent = state;
+  }
+};
+
 function toggleVoice() {
+  if (window.AndroidBridge && window.AndroidBridge.startNativeVoice) {
+    if (liveVoiceOn) {
+      liveVoiceOn = false;
+      listening = false;
+      window.AndroidBridge.stopNativeVoice();
+      document.getElementById('micBtn').textContent = '🎙 Live Voice';
+      document.getElementById('micBtn').classList.remove('live-on');
+      document.getElementById('aiSpeech').textContent = 'Live Voice paused.';
+    } else {
+      liveVoiceOn = true;
+      listening = true;
+      document.getElementById('micBtn').textContent = '🔴 Live ON (Tap to Stop)';
+      document.getElementById('micBtn').classList.add('live-on');
+      window.AndroidBridge.startNativeVoice();
+    }
+    return;
+  }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    document.getElementById('aiSpeech').textContent = 'Voice recognition requires Chrome on Android.';
+    document.getElementById('aiSpeech').textContent = 'Voice recognition requires Chrome or the GLACIerz APK.';
     return;
   }
   if (liveVoiceOn) {
@@ -509,8 +578,13 @@ function dialNumber(num) {
 
 function launchApp(name) {
   const key = name.toLowerCase().trim();
-  const pkg = APP_PACKAGES[key];
   speak('Yes, Admin. Opening ' + key + '.');
+  if (window.AndroidBridge && window.AndroidBridge.openAnyApp) {
+    const ok = window.AndroidBridge.openAnyApp(key);
+    if (!ok) speak("I couldn't find " + key + " installed, Admin.");
+    return;
+  }
+  const pkg = APP_PACKAGES[key];
   if (pkg) window.location.href = `intent://#Intent;package=${pkg};end`;
 }
 
@@ -518,8 +592,13 @@ function tryDeviceAction(text) {
   const low = text.toLowerCase().trim();
   const callMatch = low.match(/call\s+([+0-9\s-]{5,})/);
   if (callMatch) { dialNumber(callMatch[1]); return true; }
-  for (const appName of Object.keys(APP_PACKAGES)) {
-    if (low.includes('open ' + appName)) { launchApp(appName); return true; }
+  const openMatch = low.match(/^open\s+(.+)$/);
+  if (openMatch) {
+    const target = openMatch[1].trim();
+    if (!target.includes('hardware') && !target.includes('external') && !target.includes('kia') && !target.includes('software') && !target.includes('chat') && !target.includes('phone')) {
+      launchApp(target);
+      return true;
+    }
   }
   return false;
 }
